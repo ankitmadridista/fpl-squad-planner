@@ -424,3 +424,24 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# --- Monorepo: React / Vite / Node (frontend/) ---
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/build/
+frontend/.vite/
+frontend/*.local
+frontend/coverage/
+frontend/*.tsbuildinfo
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+*.user
+appsettings.*.local.json
+
+# --- OS files ---
+.DS_Store
+Thumbs.db
