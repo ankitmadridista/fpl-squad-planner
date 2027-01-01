@@ -13,3 +13,12 @@ RUN dotnet restore backend/src/FplHorizon.Api/FplHorizon.Api.csproj
 
 COPY backend/ backend/
 RUN dotnet publish backend/src/FplHorizon.Api/FplHorizon.Api.csproj -c Release -o /app/publish /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
+WORKDIR /app
+
+ENV ASPNETCORE_HTTP_PORTS=8080
+EXPOSE 8080
+
+COPY --from=build /app/publish .
+ENTRYPOINT ["dotnet", "FplHorizon.Api.dll"]
