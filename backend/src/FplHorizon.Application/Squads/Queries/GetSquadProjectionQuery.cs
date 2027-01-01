@@ -53,17 +53,18 @@ public sealed class GetSquadProjectionQueryHandler : IRequestHandler<GetSquadPro
 
         var entryTask = _fplClient.GetManagerEntryAsync(request.ManagerId, cancellationToken);
         var picksTask = _fplClient.GetManagerPicksAsync(request.ManagerId, baseGameweek, cancellationToken);
-        var teamsTask = _catalogRepository.GetTeamsAsync(cancellationToken);
-        var playersTask = _catalogRepository.GetPlayersAsync(cancellationToken);
-        var fixturesTask = _catalogRepository.GetFixturesForGameweeksAsync(targetGwIds, cancellationToken);
 
-        await Task.WhenAll(entryTask, picksTask, teamsTask, playersTask, fixturesTask);
+        var teams = await _catalogRepository.GetTeamsAsync(cancellationToken);
+        var players = await _catalogRepository.GetPlayersAsync(cancellationToken);
+        var fixtures = await _catalogRepository.GetFixturesForGameweeksAsync(targetGwIds, cancellationToken);
+
+        await Task.WhenAll(entryTask, picksTask);
 
         var entry = await entryTask;
         var picks = await picksTask;
-        var teamsById = (await teamsTask).ToDictionary(t => t.Id);
-        var playersById = (await playersTask).ToDictionary(p => p.Id);
-        var fixtures = await fixturesTask;
+        var teamsById = teams.ToDictionary(t => t.Id);
+        var playersById = players.ToDictionary(p => p.Id);
+
 
         // Pre-index fixtures by (TeamId, GameweekId) so DGWs have multiple items and BGWs have none.
         var teamGwFixtures = BuildTeamGameweekIndex(fixtures, teamsById);

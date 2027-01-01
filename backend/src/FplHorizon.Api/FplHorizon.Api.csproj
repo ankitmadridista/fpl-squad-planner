@@ -1,18 +1,18 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
-
-  <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+﻿<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup>  <UserSecretsId>a8b1f8ff-3392-415b-8aa0-3cc950f1af0e</UserSecretsId>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi"/>
-  </ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\FplHorizon.Application\FplHorizon.Application.csproj" />
+		<ProjectReference Include="..\FplHorizon.Infrastructure\FplHorizon.Infrastructure.csproj" />
+		<PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" />
+	</ItemGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\FplHorizon.Application\FplHorizon.Application.csproj" />
-    <ProjectReference Include="..\FplHorizon.Infrastructure\FplHorizon.Infrastructure.csproj" />
-  </ItemGroup>
+	<ItemGroup>
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+	</ItemGroup>
 
 </Project>
