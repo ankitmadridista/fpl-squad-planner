@@ -2,6 +2,8 @@ const rawBaseUrl =
   import.meta.env.VITE_API_BASE_URL ?? "https://fpl-squad-planner.onrender.com";
 export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "");
 
+import type { PlannedTransfer, PlannerState } from "@/lib/planner";
+
 export interface HealthResponse {
   status: string;
   service: string;
@@ -211,3 +213,45 @@ export async function getSquadProjection(
   );
   return normalizeProjection(raw, managerId, horizon);
 }
+
+export interface SquadPlanPayload {
+  managerId: number;
+  horizon: number;
+  starterIds: string[];
+  captainId: string | null;
+  viceCaptainId: string | null;
+  transfers: PlannedTransfer[];
+  updatedAtUtc?: string;
+}
+
+export function getSavedSquadPlan(
+  managerId: number | string,
+  horizon: number,
+): Promise<SquadPlanPayload> {
+  const params = new URLSearchParams({ horizon: String(horizon) });
+  return requestJson<SquadPlanPayload>(
+    `/api/managers/${managerId}/plan?${params.toString()}`,
+  );
+}
+
+export function saveSquadPlan(
+  managerId: number | string,
+  horizon: number,
+  state: PlannerState,
+): Promise<SquadPlanPayload> {
+  const payload: SquadPlanPayload = {
+    managerId: Number(managerId),
+    horizon,
+    starterIds: state.starterIds,
+    captainId: state.captainId,
+    viceCaptainId: state.viceCaptainId,
+    transfers: state.transfers,
+  };
+
+  return requestJson<SquadPlanPayload>(`/api/managers/${managerId}/plan`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+

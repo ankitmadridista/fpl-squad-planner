@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, RefreshCw, Search } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Activity } from "lucide-react";
 import { PlannerBoard } from "@/components/PlannerBoard";
+import { PlannerControls } from "@/components/PlannerControls";
 import { ProjectionTable } from "@/components/ProjectionTable";
+import { RulesBanner } from "@/components/RulesBanner";
+import { SquadMetricsStrip } from "@/components/SquadMetricsStrip";
 import { TransferSandbox } from "@/components/TransferSandbox";
 import {
   API_BASE_URL,
   getHealth,
+  getSavedSquadPlan,
   getSquadProjection,
+  saveSquadPlan,
   type HealthResponse,
   type SquadProjection,
 } from "@/lib/api";
@@ -23,10 +27,7 @@ import {
   writeCachedProjection,
   writeUrlPlannerParams,
 } from "@/lib/plannerStorage";
-import { RulesBanner } from "@/components/RulesBanner";
 import { validatePlannerState } from "@/lib/rulesValidator";
-
-const HORIZON_OPTIONS = [3, 5, 8] as const;
 
 export function App() {
   const initialParams = useMemo(() => readUrlPlannerParams("2483950", 5), []);
@@ -44,9 +45,11 @@ export function App() {
   const [viewMode, setViewMode] = useState<"board" | "table">("board");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [loadingPlan, setLoadingPlan] = useState(false);
+  const [planStatus, setPlanStatus] = useState<string | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [positionFilter, setPositionFilter] = useState<string>("ALL");
-
   const [selectedGw, setSelectedGw] = useState<number | "ALL">("ALL");
 
   const availableGameweeks = useMemo(() => {
@@ -76,6 +79,7 @@ export function App() {
       writeUrlPlannerParams(cleanedId, targetHorizon);
       setLoading(true);
       setError(null);
+      setPlanStatus(null);
 
       try {
         const healthData = await getHealth();
@@ -85,20 +89,40 @@ export function App() {
         const cached = !forceRefresh
           ? readCachedProjection(cleanedId, targetHorizon)
           : null;
-        if (cached) {
-          setProjection(cached);
-          setPlannerState(createInitialPlannerState(cached));
-          return;
+
+        let activeProjection = cached;
+        if (!activeProjection) {
+          activeProjection = await getSquadProjection(cleanedId, targetHorizon);
+          if (isCancelled?.()) return;
+          writeCachedProjection(cleanedId, targetHorizon, activeProjection);
         }
 
-        const projectionData = await getSquadProjection(
-          cleanedId,
-          targetHorizon,
-        );
-        if (isCancelled?.()) return;
-        writeCachedProjection(cleanedId, targetHorizon, projectionData);
-        setProjection(projectionData);
-        setPlannerState(createInitialPlannerState(projectionData));
+        setProjection(activeProjection);
+        const fallbackState = createInitialPlannerState(activeProjection);
+
+        try {
+          const saved = await getSavedSquadPlan(cleanedId, targetHorizon);
+          if (isCancelled?.()) return;
+          setPlannerState({
+            starterIds: saved.starterIds,
+            captainId: saved.captainId,
+            viceCaptainId: saved.viceCaptainId,
+            swapCount: 0,
+            transfers: saved.transfers,
+          });
+          setPlanStatus(
+            saved.updatedAtUtc
+              ? `Loaded saved draft (${new Date(saved.updatedAtUtc).toLocaleTimeString()})`
+              : "Loaded saved draft",
+          );
+        } catch (planErr) {
+          if (isCancelled?.()) return;
+          setPlannerState(fallbackState);
+          const msg = planErr instanceof Error ? planErr.message : "";
+          if (!msg.includes("404")) {
+            setPlanStatus("Using default lineup (could not check saved draft)");
+          }
+        }
       } catch (err) {
         if (isCancelled?.()) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -122,6 +146,51 @@ export function App() {
       cancelled = true;
     };
   }, [initialParams.horizon, initialParams.managerId, loadPlanner]);
+
+  const handleSaveDraft = useCallback(async () => {
+    if (!projection) return;
+    const cleanedId = managerIdInput.trim() || "2483950";
+    setSavingPlan(true);
+    setError(null);
+    try {
+      const saved = await saveSquadPlan(cleanedId, horizon, plannerState);
+      setPlanStatus(
+        saved.updatedAtUtc
+          ? `Saved draft at ${new Date(saved.updatedAtUtc).toLocaleTimeString()}`
+          : "Saved draft",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPlan(false);
+    }
+  }, [horizon, managerIdInput, plannerState, projection]);
+
+  const handleLoadDraft = useCallback(async () => {
+    if (!projection) return;
+    const cleanedId = managerIdInput.trim() || "2483950";
+    setLoadingPlan(true);
+    setError(null);
+    try {
+      const saved = await getSavedSquadPlan(cleanedId, horizon);
+      setPlannerState({
+        starterIds: saved.starterIds,
+        captainId: saved.captainId,
+        viceCaptainId: saved.viceCaptainId,
+        swapCount: 0,
+        transfers: saved.transfers,
+      });
+      setPlanStatus(
+        saved.updatedAtUtc
+          ? `Loaded draft from ${new Date(saved.updatedAtUtc).toLocaleTimeString()}`
+          : "Loaded draft",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingPlan(false);
+    }
+  }, [horizon, managerIdInput, projection]);
 
   const positions = useMemo(() => {
     if (!projection) return ["ALL"];
@@ -172,84 +241,33 @@ export function App() {
         </div>
       </header>
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void loadPlanner(managerIdInput, horizon, { forceRefresh: true });
+      <PlannerControls
+        managerIdInput={managerIdInput}
+        onManagerIdChange={setManagerIdInput}
+        horizon={horizon}
+        onSelectHorizon={(option) => {
+          setHorizon(option);
+          void loadPlanner(managerIdInput, option);
         }}
-        className="flex flex-wrap items-end gap-3 rounded-lg border border-neutral-800 bg-neutral-900/50 p-4"
-      >
-        <label className="flex flex-col gap-1.5 text-xs text-neutral-400">
-          Manager ID
-          <input
-            type="text"
-            value={managerIdInput}
-            onChange={(e) => setManagerIdInput(e.target.value)}
-            className="h-9 w-40 rounded-md border border-neutral-700 bg-neutral-950 px-3 text-sm text-neutral-100 outline-none focus:border-neutral-400"
-          />
-        </label>
-
-        <div className="flex flex-col gap-1.5 text-xs text-neutral-400">
-          <span>Horizon (GWs)</span>
-          <div className="flex gap-1">
-            {HORIZON_OPTIONS.map((option) => (
-              <button
-                key={option}
-                type="button"
-                onClick={() => {
-                  setHorizon(option);
-                  void loadPlanner(managerIdInput, option);
-                }}
-                className={`h-9 rounded-md border px-3 text-sm font-medium ${
-                  horizon === option
-                    ? "border-neutral-200 bg-neutral-100 text-neutral-950"
-                    : "border-neutral-700 bg-neutral-950 text-neutral-300 hover:bg-neutral-800"
-                }`}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <Button type="submit" disabled={loading} className="h-9 gap-1.5">
-          {loading ? (
-            <RefreshCw className="h-4 w-4 animate-spin" />
-          ) : (
-            <Search className="h-4 w-4" />
-          )}
-          {loading ? "Loading..." : "Refresh Squad"}
-        </Button>
-      </form>
+        loading={loading}
+        savingPlan={savingPlan}
+        loadingPlan={loadingPlan}
+        hasProjection={Boolean(projection)}
+        planStatus={planStatus}
+        onRefresh={() =>
+          void loadPlanner(managerIdInput, horizon, { forceRefresh: true })
+        }
+        onSaveDraft={() => void handleSaveDraft()}
+        onLoadDraft={() => void handleLoadDraft()}
+      />
 
       {projection && (
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Effective XI xP</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-400">
-              {metrics.xiXp.toFixed(1)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Transfer Delta</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums text-sky-300">
-              {metrics.transferDeltaXp >= 0 ? "+" : ""}
-              {metrics.transferDeltaXp.toFixed(1)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Bench xP</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {metrics.benchXp.toFixed(1)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Manager</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {projection.managerName ?? projection.managerId}
-            </div>
-          </div>
-        </section>
+        <SquadMetricsStrip
+          xiXp={metrics.xiXp}
+          transferDeltaXp={metrics.transferDeltaXp}
+          benchXp={metrics.benchXp}
+          managerLabel={projection.managerName ?? projection.managerId}
+        />
       )}
 
       {error && (
