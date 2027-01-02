@@ -21,22 +21,28 @@ type KeyedPlayer = {
 
 type PosBucket = "GKP" | "DEF" | "MID" | "FWD";
 
-function bucketPosition(
-  pos: string | undefined,
-  fallbackIndex: number,
-): PosBucket {
-  if (pos) {
-    const upper = pos.trim().toUpperCase();
-    if (upper === "GKP" || upper === "GK" || upper === "G") return "GKP";
-    if (upper === "DEF" || upper === "D") return "DEF";
-    if (upper === "MID" || upper === "M") return "MID";
-    if (upper === "FWD" || upper === "F") return "FWD";
+function parseExplicitPosition(pos?: string): PosBucket | null {
+  if (!pos) return null;
+  const upper = pos.trim().toUpperCase();
+  if (upper === "GKP" || upper === "GK" || upper === "G" || upper === "1") {
+    return "GKP";
   }
+  if (upper === "DEF" || upper === "D" || upper === "2") {
+    return "DEF";
+  }
+  if (upper === "MID" || upper === "M" || upper === "3") {
+    return "MID";
+  }
+  if (upper === "FWD" || upper === "F" || upper === "4") {
+    return "FWD";
+  }
+  return null;
+}
 
-  // Fallback for projections that omit position metadata: match standard FPL 11-slot order
-  if (fallbackIndex === 0) return "GKP";
-  if (fallbackIndex <= 3) return "DEF";
-  if (fallbackIndex <= 8) return "MID";
+function inferFallbackBucket(slotIndex: number): PosBucket {
+  if (slotIndex === 0) return "GKP";
+  if (slotIndex <= 3) return "DEF";
+  if (slotIndex <= 8) return "MID";
   return "FWD";
 }
 
@@ -82,7 +88,16 @@ export function PlannerBoard({
     [state.starterIds],
   );
 
-  const { starters, bench, pitchRows } = useMemo(() => {
+  const {
+    starters,
+    bench,
+    gkpRow,
+    defRow,
+    midRow,
+    fwdRow,
+    overflowStarters,
+    formationText,
+  } = useMemo(() => {
     const keyed: KeyedPlayer[] = players.map((player, index) => ({
       player,
       key: playerKey(player, index),
@@ -92,64 +107,68 @@ export function PlannerBoard({
     const starterItems = keyed.filter((item) => starterSet.has(item.key));
     const benchItems = keyed.filter((item) => !starterSet.has(item.key));
 
-    const grouped: Record<PosBucket, KeyedPlayer[]> = {
-      FWD: [],
-      MID: [],
-      DEF: [],
+    const buckets: Record<PosBucket, KeyedPlayer[]> = {
       GKP: [],
+      DEF: [],
+      MID: [],
+      FWD: [],
     };
 
-    starterItems.forEach((item, idx) => {
-      const bucket = bucketPosition(
-        item.player.position,
-        starterItems.length === 11 ? idx : item.squadIndex,
-      );
-      grouped[bucket].push(item);
+    const unassigned: { item: KeyedPlayer; slot: number }[] = [];
+    starterItems.forEach((item, slot) => {
+      const explicit = parseExplicitPosition(item.player.position);
+      if (explicit) {
+        buckets[explicit].push(item);
+      } else {
+        unassigned.push({ item, slot });
+      }
     });
 
-    // FPL pitch order: FWD at top -> MID -> DEF -> GKP in the goal box at bottom
-    const ordered: {
-      bucket: PosBucket;
-      label: string;
-      items: KeyedPlayer[];
-    }[] = [
-      { bucket: "FWD", label: "Forwards", items: grouped.FWD },
-      { bucket: "MID", label: "Midfielders", items: grouped.MID },
-      { bucket: "DEF", label: "Defenders", items: grouped.DEF },
-      { bucket: "GKP", label: "Goalkeeper", items: grouped.GKP },
-    ];
+    // Fill missing positions without clobbering explicit ones
+    for (const { item, slot } of unassigned) {
+      const guess = inferFallbackBucket(slot);
+      if (guess === "GKP" && buckets.GKP.length < 1) {
+        buckets.GKP.push(item);
+      } else if (guess === "DEF" && buckets.DEF.length < 5) {
+        buckets.DEF.push(item);
+      } else if (guess === "MID" && buckets.MID.length < 5) {
+        buckets.MID.push(item);
+      } else if (buckets.FWD.length < 5) {
+        buckets.FWD.push(item);
+      } else {
+        buckets.MID.push(item);
+      }
+    }
+
+    // Enforce top-down FPL caps: 1 GKP in goalpost, max 5 DEF, max 5 MID, max 5 FWD
+    const gkp = buckets.GKP.slice(0, 1);
+    const def = buckets.DEF.slice(0, 5);
+    const mid = buckets.MID.slice(0, 5);
+    const fwd = buckets.FWD.slice(0, 5);
+
+    const placedKeys = new Set(
+      [...gkp, ...def, ...mid, ...fwd].map((item) => item.key),
+    );
+    const overflow = starterItems.filter((item) => !placedKeys.has(item.key));
 
     return {
       starters: starterItems,
       bench: benchItems,
-      pitchRows: ordered.filter((row) => row.items.length > 0),
+      gkpRow: gkp,
+      defRow: def,
+      midRow: mid,
+      fwdRow: fwd,
+      overflowStarters: overflow,
+      formationText: `${def.length}-${mid.length}-${fwd.length}`,
     };
   }, [players, starterSet]);
 
-  const formationText = useMemo(() => {
-    const counts = { DEF: 0, MID: 0, FWD: 0 };
-    starters.forEach((item, idx) => {
-      const bucket = bucketPosition(
-        item.player.position,
-        starters.length === 11 ? idx : item.squadIndex,
-      );
-      if (bucket !== "GKP") counts[bucket] += 1;
-    });
-    return `${counts.DEF}-${counts.MID}-${counts.FWD}`;
-  }, [starters]);
-
   const renderKitToken = (
     item: KeyedPlayer,
+    bucket: PosBucket,
     isStarter: boolean,
-    rowIndex?: number,
   ) => {
-    const { player, key, squadIndex } = item;
-    const bucket = bucketPosition(
-      player.position,
-      isStarter && starters.length === 11
-        ? (rowIndex ?? squadIndex)
-        : squadIndex,
-    );
+    const { player, key } = item;
     const colors = kitColors(bucket);
     const isCaptain = state.captainId === key;
     const isVice = state.viceCaptainId === key;
@@ -162,7 +181,6 @@ export function PlannerBoard({
         key={key}
         className="group relative flex w-31 flex-col items-center sm:w-36"
       >
-        {/* Shirt / Kit Badge */}
         <div className="relative flex items-center justify-center">
           <svg
             viewBox="0 0 64 56"
@@ -208,7 +226,6 @@ export function PlannerBoard({
           )}
         </div>
 
-        {/* FPL Nameplate + xP Pill */}
         <div
           className={`-mt-1 w-full overflow-hidden rounded-md border text-center shadow-md backdrop-blur-sm ${
             isCaptain
@@ -223,7 +240,7 @@ export function PlannerBoard({
           </div>
           <div className="flex items-center justify-between border-t border-white/10 bg-neutral-900/90 px-2 py-0.5 text-[10px] tabular-nums">
             <span className={`font-medium ${colors.text}`}>
-              {player.position ?? colors.tag}
+              {parseExplicitPosition(player.position) ?? colors.tag}
             </span>
             <span className="font-semibold text-emerald-300">
               {effectivePoints.toFixed(1)}
@@ -231,7 +248,6 @@ export function PlannerBoard({
           </div>
         </div>
 
-        {/* Compact Swap Action */}
         <button
           type="button"
           title={isStarter ? "Move to Bench" : "Promote to XI"}
@@ -284,7 +300,7 @@ export function PlannerBoard({
         </Button>
       </div>
 
-      {/* FPL-inspired Pitch (FWD top -> MID -> DEF -> GKP bottom) */}
+      {/* Top-down Pitch: Goalpost (1 GKP) -> DEF (max 5) -> MID (max 5) -> FWD (max 5) */}
       <div
         className="relative overflow-hidden rounded-2xl border border-emerald-800/70 bg-[#0b261c] p-4 sm:p-6"
         style={{
@@ -308,6 +324,26 @@ export function PlannerBoard({
             stroke="#a7f3d0"
             strokeWidth="3"
           />
+          {/* Goalpost frame at top */}
+          <rect
+            x="390"
+            y="8"
+            width="220"
+            height="24"
+            rx="3"
+            fill="none"
+            stroke="#fde68a"
+            strokeWidth="3"
+          />
+          <rect
+            x="270"
+            y="20"
+            width="460"
+            height="120"
+            fill="none"
+            stroke="#a7f3d0"
+            strokeWidth="2.5"
+          />
           <line
             x1="20"
             y1="380"
@@ -324,17 +360,6 @@ export function PlannerBoard({
             stroke="#a7f3d0"
             strokeWidth="2.5"
           />
-          {/* Top penalty area (Attacking) */}
-          <rect
-            x="270"
-            y="20"
-            width="460"
-            height="120"
-            fill="none"
-            stroke="#a7f3d0"
-            strokeWidth="2.5"
-          />
-          {/* Bottom penalty area (Goalkeeper) */}
           <rect
             x="270"
             y="620"
@@ -344,38 +369,69 @@ export function PlannerBoard({
             stroke="#a7f3d0"
             strokeWidth="2.5"
           />
-          <rect
-            x="390"
-            y="680"
-            width="220"
-            height="60"
-            fill="none"
-            stroke="#a7f3d0"
-            strokeWidth="2.5"
-          />
         </svg>
 
         <div className="relative z-10 flex min-h-140 flex-col justify-between gap-7">
-          {pitchRows.length > 0 ? (
-            pitchRows.map((row, rowIdx) => (
-              <div
-                key={row.bucket}
-                className={`flex flex-wrap items-end justify-center gap-3 sm:gap-5 ${
-                  row.bucket === "GKP" ? "pt-2" : ""
-                }`}
-              >
-                {row.items.map((item) => renderKitToken(item, true, rowIdx))}
+          {/* Row 1: Goalpost (1 GKP) */}
+          <div className="space-y-1.5">
+            <div className="text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-200/80">
+              Goalpost · GKP ({gkpRow.length}/1)
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+              {gkpRow.map((item) => renderKitToken(item, "GKP", true))}
+            </div>
+          </div>
+
+          {/* Row 2: Defenders (max 5) */}
+          <div className="space-y-1.5">
+            <div className="text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-sky-200/75">
+              Defenders ({defRow.length}/5)
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+              {defRow.map((item) => renderKitToken(item, "DEF", true))}
+            </div>
+          </div>
+
+          {/* Row 3: Midfielders (max 5) */}
+          <div className="space-y-1.5">
+            <div className="text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-emerald-200/75">
+              Midfielders ({midRow.length}/5)
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+              {midRow.map((item) => renderKitToken(item, "MID", true))}
+            </div>
+          </div>
+
+          {/* Row 4: Forwards (max 5) */}
+          <div className="space-y-1.5">
+            <div className="text-center text-[10px] font-semibold uppercase tracking-[0.2em] text-rose-200/75">
+              Forwards ({fwdRow.length}/5)
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+              {fwdRow.map((item) => renderKitToken(item, "FWD", true))}
+            </div>
+          </div>
+
+          {overflowStarters.length > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-neutral-950/85 p-3">
+              <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                Unplaced Starters (row cap exceeded)
               </div>
-            ))
-          ) : (
-            <div className="flex flex-1 items-center justify-center text-xs text-emerald-100/70">
-              No starters match the current filter.
+              <div className="flex flex-wrap justify-center gap-3">
+                {overflowStarters.map((item) =>
+                  renderKitToken(
+                    item,
+                    parseExplicitPosition(item.player.position) ?? "MID",
+                    true,
+                  ),
+                )}
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* FPL Substitutes Bench */}
+      {/* Substitutes Bench */}
       <section className="rounded-2xl border border-neutral-800 bg-neutral-900/75 p-4">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
@@ -388,7 +444,11 @@ export function PlannerBoard({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {bench.map((item) => (
             <div key={item.key} className="flex justify-center">
-              {renderKitToken(item, false)}
+              {renderKitToken(
+                item,
+                parseExplicitPosition(item.player.position) ?? "MID",
+                false,
+              )}
             </div>
           ))}
         </div>
