@@ -1,4 +1,5 @@
 ﻿using FplHorizon.Application.Common;
+using FplHorizon.Application.Squads.Plans;
 using FplHorizon.Infrastructure.Caching;
 using FplHorizon.Infrastructure.FplApi;
 using FplHorizon.Infrastructure.Jobs;
@@ -30,6 +31,9 @@ public static class DependencyInjection
         services.AddScoped<IManagerProjectionCache, MemoryManagerProjectionCache>();
 
         services.AddHostedService<FplCatalogSyncWorker>();
+
+        services.AddSingleton<ISquadPlanRepository, InMemorySquadPlanRepository>();
+
 
         return services;
     }
