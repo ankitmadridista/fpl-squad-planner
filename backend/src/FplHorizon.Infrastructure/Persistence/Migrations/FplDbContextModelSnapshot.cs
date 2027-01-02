@@ -150,6 +150,26 @@ namespace FplHorizon.Infrastructure.Persistence.Migrations
 
                     b.ToTable("teams", (string)null);
                 });
+
+            modelBuilder.Entity("FplHorizon.Infrastructure.Persistence.SquadPlanEntity", b =>
+                {
+                    b.Property<int>("ManagerId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Horizon")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ManagerId", "Horizon");
+
+                    b.ToTable("squad_plans", (string)null);
+                });
 #pragma warning restore 612, 618
         }
     }

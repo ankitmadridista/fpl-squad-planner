@@ -2,6 +2,8 @@ using FplHorizon.Api.Endpoints;
 using FplHorizon.Api.Middleware;
 using FplHorizon.Application;
 using FplHorizon.Infrastructure;
+using FplHorizon.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -32,8 +34,17 @@ builder.Services.AddCors(options =>
     });
 });
 
-
 var app = builder.Build();
+
+var applyMigrationsOnStartup = app.Configuration.GetValue<bool?>("Database:ApplyMigrationsOnStartup")
+    ?? app.Environment.IsDevelopment();
+
+if (applyMigrationsOnStartup)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var dbContext = scope.ServiceProvider.GetRequiredService<FplDbContext>();
+    await dbContext.Database.MigrateAsync();
+}
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
@@ -46,7 +57,6 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-
 app.UseCors("FrontendCors");
 
 app.MapHealthEndpoints();
@@ -54,5 +64,4 @@ app.MapCatalogEndpoints();
 app.MapSquadEndpoints();
 app.MapPlanEndpoints();
 
-
-app.Run();
+await app.RunAsync();
