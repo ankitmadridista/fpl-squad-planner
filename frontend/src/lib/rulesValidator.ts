@@ -7,12 +7,30 @@ export interface ValidationIssue {
   message: string;
 }
 
+function normalizePos(pos?: string): "GKP" | "DEF" | "MID" | "FWD" | null {
+  if (!pos) return null;
+  const upper = pos.trim().toUpperCase();
+  if (upper === "GKP" || upper === "GK" || upper === "G") return "GKP";
+  if (upper === "DEF" || upper === "D") return "DEF";
+  if (upper === "MID" || upper === "M") return "MID";
+  if (upper === "FWD" || upper === "F" || upper === "FWD") return "FWD";
+  return null;
+}
+
 export function validatePlannerState(
   projection: SquadProjection,
   state: PlannerState,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const starterSet = new Set(state.starterIds);
+
+  if (starterSet.size !== state.starterIds.length) {
+    issues.push({
+      id: "duplicate-starters",
+      severity: "warning",
+      message: "Starting XI contains duplicate player entries.",
+    });
+  }
 
   if (state.starterIds.length !== 11) {
     issues.push({
@@ -36,6 +54,14 @@ export function validatePlannerState(
     });
   }
 
+  if (state.viceCaptainId && !starterSet.has(state.viceCaptainId)) {
+    issues.push({
+      id: "bench-vc",
+      severity: "warning",
+      message: "Vice-Captain (VC) is currently on the bench.",
+    });
+  }
+
   if (
     state.captainId &&
     state.viceCaptainId &&
@@ -49,18 +75,44 @@ export function validatePlannerState(
   }
 
   const clubCounts = new Map<string, number>();
+  const clubByKey = new Map<string, string>();
   const priceByKey = new Map<string, number>();
+  const posByKey = new Map<string, "GKP" | "DEF" | "MID" | "FWD" | null>();
 
   projection.players.forEach((player: PlayerProjection, idx: number) => {
     const key = playerKey(player, idx);
     if (player.price !== undefined) {
       priceByKey.set(key, player.price);
     }
+    const pos = normalizePos(player.position);
+    posByKey.set(key, pos);
+
     if (player.team) {
       const club = player.team.trim();
+      clubByKey.set(key, club);
       clubCounts.set(club, (clubCounts.get(club) ?? 0) + 1);
     }
   });
+
+  // Apply queued transfers to club counts (best-effort for open-beta sandbox)
+  let missingOutPriceCount = 0;
+  let netSpend = 0;
+
+  for (const t of state.transfers) {
+    const outClub = clubByKey.get(t.outKey);
+    if (outClub) {
+      clubCounts.set(outClub, Math.max(0, (clubCounts.get(outClub) ?? 0) - 1));
+    }
+    const inClub = t.inPosition ? undefined : undefined;
+    void inClub;
+
+    const outPrice = priceByKey.get(t.outKey);
+    if (outPrice === undefined) {
+      missingOutPriceCount += 1;
+    } else {
+      netSpend += t.inPrice - outPrice;
+    }
+  }
 
   clubCounts.forEach((count, club) => {
     if (count > 3) {
@@ -72,13 +124,45 @@ export function validatePlannerState(
     }
   });
 
-  if (projection.bank !== undefined && state.transfers.length > 0) {
-    const netSpend = state.transfers.reduce((sum, t) => {
-      const outPrice = priceByKey.get(t.outKey) ?? 0;
-      return sum + (t.inPrice - outPrice);
-    }, 0);
+  // Starting XI formation check (only when positions are available)
+  const xiPosCounts = { GKP: 0, DEF: 0, MID: 0, FWD: 0 };
+  let knownXiPosCount = 0;
+  starterSet.forEach((key) => {
+    const pos = posByKey.get(key);
+    if (pos) {
+      xiPosCounts[pos] += 1;
+      knownXiPosCount += 1;
+    }
+  });
 
-    if (netSpend > projection.bank + 1e-6) {
+  if (
+    knownXiPosCount === state.starterIds.length &&
+    state.starterIds.length === 11
+  ) {
+    if (xiPosCounts.GKP !== 1) {
+      issues.push({
+        id: "xi-gkp",
+        severity: "error",
+        message: `Starting XI needs 1 GKP (has ${xiPosCounts.GKP}).`,
+      });
+    }
+    if (xiPosCounts.DEF < 3 || xiPosCounts.MID < 2 || xiPosCounts.FWD < 1) {
+      issues.push({
+        id: "xi-formation",
+        severity: "warning",
+        message: `Formation ${xiPosCounts.DEF}-${xiPosCounts.MID}-${xiPosCounts.FWD} is outside standard FPL minimums (3 DEF, 2 MID, 1 FWD).`,
+      });
+    }
+  }
+
+  if (projection.bank !== undefined && state.transfers.length > 0) {
+    if (missingOutPriceCount > 0) {
+      issues.push({
+        id: "budget-partial",
+        severity: "warning",
+        message: `Budget check skipped for ${missingOutPriceCount} transfer(s) missing outgoing price data.`,
+      });
+    } else if (netSpend > projection.bank + 1e-6) {
       issues.push({
         id: "budget-exceeded",
         severity: "error",
