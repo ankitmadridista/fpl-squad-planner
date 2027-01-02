@@ -52,5 +52,7 @@ app.UseCors("FrontendCors");
 app.MapHealthEndpoints();
 app.MapCatalogEndpoints();
 app.MapSquadEndpoints();
+app.MapPlanEndpoints();
+
 
 app.Run();
