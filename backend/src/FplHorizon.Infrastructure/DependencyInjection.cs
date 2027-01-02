@@ -32,8 +32,7 @@ public static class DependencyInjection
 
         services.AddHostedService<FplCatalogSyncWorker>();
 
-        services.AddSingleton<ISquadPlanRepository, InMemorySquadPlanRepository>();
-
+        services.AddScoped<ISquadPlanRepository, EfSquadPlanRepository>();
 
         return services;
     }

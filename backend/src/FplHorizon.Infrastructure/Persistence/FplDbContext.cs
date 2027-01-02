@@ -14,6 +14,7 @@ public sealed class FplDbContext : DbContext
     public DbSet<Gameweek> Gameweeks => Set<Gameweek>();
     public DbSet<Player> Players => Set<Player>();
     public DbSet<Fixture> Fixtures => Set<Fixture>();
+    public DbSet<SquadPlanEntity> SquadPlans => Set<SquadPlanEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
