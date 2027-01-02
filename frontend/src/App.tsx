@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PlannerBoard } from "@/components/PlannerBoard";
 import { ProjectionTable } from "@/components/ProjectionTable";
+import { TransferSandbox } from "@/components/TransferSandbox";
 import {
   API_BASE_URL,
   getHealth,
@@ -9,14 +11,35 @@ import {
   type HealthResponse,
   type SquadProjection,
 } from "@/lib/api";
+import {
+  computeEffectiveXp,
+  createInitialPlannerState,
+  toggleStarterSwap,
+  type PlannerState,
+} from "@/lib/planner";
+import {
+  readCachedProjection,
+  readUrlPlannerParams,
+  writeCachedProjection,
+  writeUrlPlannerParams,
+} from "@/lib/plannerStorage";
 
 const HORIZON_OPTIONS = [3, 5, 8] as const;
 
 export function App() {
-  const [managerIdInput, setManagerIdInput] = useState("2483950");
-  const [horizon, setHorizon] = useState<number>(5);
+  const initialParams = useMemo(() => readUrlPlannerParams("2483950", 5), []);
+  const [managerIdInput, setManagerIdInput] = useState(initialParams.managerId);
+  const [horizon, setHorizon] = useState<number>(initialParams.horizon);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [projection, setProjection] = useState<SquadProjection | null>(null);
+  const [plannerState, setPlannerState] = useState<PlannerState>({
+    starterIds: [],
+    captainId: null,
+    viceCaptainId: null,
+    swapCount: 0,
+    transfers: [],
+  });
+  const [viewMode, setViewMode] = useState<"board" | "table">("board");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -26,20 +49,38 @@ export function App() {
     async (
       targetManagerId: string,
       targetHorizon: number,
-      isCancelled?: () => boolean,
+      options?: { forceRefresh?: boolean; isCancelled?: () => boolean },
     ) => {
       const cleanedId = targetManagerId.trim() || "2483950";
+      const forceRefresh = options?.forceRefresh ?? false;
+      const isCancelled = options?.isCancelled;
+
+      writeUrlPlannerParams(cleanedId, targetHorizon);
       setLoading(true);
       setError(null);
 
       try {
-        const [healthData, projectionData] = await Promise.all([
-          getHealth(),
-          getSquadProjection(cleanedId, targetHorizon),
-        ]);
+        const healthData = await getHealth();
         if (isCancelled?.()) return;
         setHealth(healthData);
+
+        const cached = !forceRefresh
+          ? readCachedProjection(cleanedId, targetHorizon)
+          : null;
+        if (cached) {
+          setProjection(cached);
+          setPlannerState(createInitialPlannerState(cached));
+          return;
+        }
+
+        const projectionData = await getSquadProjection(
+          cleanedId,
+          targetHorizon,
+        );
+        if (isCancelled?.()) return;
+        writeCachedProjection(cleanedId, targetHorizon, projectionData);
         setProjection(projectionData);
+        setPlannerState(createInitialPlannerState(projectionData));
       } catch (err) {
         if (isCancelled?.()) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -55,12 +96,14 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
-      void loadPlanner("2483950", 5, () => cancelled);
+      void loadPlanner(initialParams.managerId, initialParams.horizon, {
+        isCancelled: () => cancelled,
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [loadPlanner]);
+  }, [initialParams.horizon, initialParams.managerId, loadPlanner]);
 
   const positions = useMemo(() => {
     if (!projection) return ["ALL"];
@@ -78,12 +121,18 @@ export function App() {
     return projection.players.filter((p) => p.position === positionFilter);
   }, [projection, positionFilter]);
 
-  const totalHorizonXp = useMemo(() => {
-    if (!projection) return 0;
-    if (projection.projectedPointsTotal !== undefined)
-      return projection.projectedPointsTotal;
-    return projection.players.reduce((sum, p) => sum + p.totalPoints, 0);
-  }, [projection]);
+  const metrics = useMemo(() => {
+    if (!projection) {
+      return {
+        xiXp: 0,
+        benchXp: 0,
+        captainBonus: 0,
+        starterCount: 0,
+        transferDeltaXp: 0,
+      };
+    }
+    return computeEffectiveXp(projection, plannerState, "ALL");
+  }, [projection, plannerState]);
 
   return (
     <main className="mx-auto min-h-screen max-w-6xl space-y-6 bg-neutral-950 px-6 py-8 text-neutral-100">
@@ -108,7 +157,7 @@ export function App() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void loadPlanner(managerIdInput, horizon);
+          void loadPlanner(managerIdInput, horizon, { forceRefresh: true });
         }}
         className="flex flex-wrap items-end gap-3 rounded-lg border border-neutral-800 bg-neutral-900/50 p-4"
       >
@@ -151,39 +200,35 @@ export function App() {
           ) : (
             <Search className="h-4 w-4" />
           )}
-          {loading ? "Loading..." : "Load Squad"}
+          {loading ? "Loading..." : "Refresh Squad"}
         </Button>
       </form>
 
       {projection && (
         <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
+            <div className="text-xs text-neutral-400">Effective XI xP</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-400">
+              {metrics.xiXp.toFixed(1)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
+            <div className="text-xs text-neutral-400">Transfer Delta</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums text-sky-300">
+              {metrics.transferDeltaXp >= 0 ? "+" : ""}
+              {metrics.transferDeltaXp.toFixed(1)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
+            <div className="text-xs text-neutral-400">Bench xP</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">
+              {metrics.benchXp.toFixed(1)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
             <div className="text-xs text-neutral-400">Manager</div>
             <div className="mt-1 text-lg font-semibold tabular-nums">
               {projection.managerName ?? projection.managerId}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Horizon xP</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-400">
-              {totalHorizonXp.toFixed(1)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Bank / Value</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {projection.bank !== undefined
-                ? `£${projection.bank.toFixed(1)}m`
-                : "-"}
-              {projection.teamValue !== undefined
-                ? ` / £${projection.teamValue.toFixed(1)}m`
-                : ""}
-            </div>
-          </div>
-          <div className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-3.5">
-            <div className="text-xs text-neutral-400">Free Transfers</div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {projection.freeTransfers ?? "-"}
             </div>
           </div>
         </section>
@@ -195,23 +240,50 @@ export function App() {
         </pre>
       )}
 
-      <section className="space-y-3">
+      <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-1.5">
-            {positions.map((pos) => (
+          <div className="flex items-center gap-2">
+            <div className="flex rounded-md border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
               <button
-                key={pos}
                 type="button"
-                onClick={() => setPositionFilter(pos)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                  positionFilter === pos
-                    ? "border-neutral-200 bg-neutral-100 text-neutral-950"
-                    : "border-neutral-800 bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                onClick={() => setViewMode("board")}
+                className={`rounded px-2.5 py-1 font-medium ${
+                  viewMode === "board"
+                    ? "bg-neutral-100 text-neutral-950"
+                    : "text-neutral-400 hover:text-neutral-200"
                 }`}
               >
-                {pos}
+                XI / Bench Board
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setViewMode("table")}
+                className={`rounded px-2.5 py-1 font-medium ${
+                  viewMode === "table"
+                    ? "bg-neutral-100 text-neutral-950"
+                    : "text-neutral-400 hover:text-neutral-200"
+                }`}
+              >
+                GW Matrix
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {positions.map((pos) => (
+                <button
+                  key={pos}
+                  type="button"
+                  onClick={() => setPositionFilter(pos)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                    positionFilter === pos
+                      ? "border-neutral-200 bg-neutral-100 text-neutral-950"
+                      : "border-neutral-800 bg-neutral-900 text-neutral-400 hover:text-neutral-200"
+                  }`}
+                >
+                  {pos}
+                </button>
+              ))}
+            </div>
           </div>
 
           <button
@@ -223,8 +295,56 @@ export function App() {
           </button>
         </div>
 
-        <ProjectionTable players={visiblePlayers} horizon={horizon} />
+        {viewMode === "board" ? (
+          <PlannerBoard
+            players={visiblePlayers}
+            state={plannerState}
+            onToggleSwap={(key) =>
+              setPlannerState((prev) => toggleStarterSwap(prev, key))
+            }
+            onSetCaptain={(key) =>
+              setPlannerState((prev) => ({
+                ...prev,
+                captainId: key,
+                viceCaptainId:
+                  prev.viceCaptainId === key ? null : prev.viceCaptainId,
+              }))
+            }
+            onSetViceCaptain={(key) =>
+              setPlannerState((prev) => ({
+                ...prev,
+                viceCaptainId: key,
+                captainId: prev.captainId === key ? null : prev.captainId,
+              }))
+            }
+            onReset={() =>
+              projection &&
+              setPlannerState(createInitialPlannerState(projection))
+            }
+          />
+        ) : (
+          <ProjectionTable players={visiblePlayers} horizon={horizon} />
+        )}
       </section>
+
+      {projection && (
+        <TransferSandbox
+          players={projection.players}
+          transfers={plannerState.transfers}
+          onAddTransfer={(transfer) =>
+            setPlannerState((prev) => ({
+              ...prev,
+              transfers: [...prev.transfers, transfer],
+            }))
+          }
+          onRemoveTransfer={(index) =>
+            setPlannerState((prev) => ({
+              ...prev,
+              transfers: prev.transfers.filter((_, i) => i !== index),
+            }))
+          }
+        />
+      )}
 
       {showRawJson && projection && (
         <section className="rounded-lg border border-neutral-800 bg-neutral-900/40 p-4">
