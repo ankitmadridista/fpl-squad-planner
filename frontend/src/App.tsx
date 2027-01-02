@@ -23,6 +23,8 @@ import {
   writeCachedProjection,
   writeUrlPlannerParams,
 } from "@/lib/plannerStorage";
+import { RulesBanner } from "@/components/RulesBanner";
+import { validatePlannerState } from "@/lib/rulesValidator";
 
 const HORIZON_OPTIONS = [3, 5, 8] as const;
 
@@ -44,6 +46,22 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [showRawJson, setShowRawJson] = useState(false);
   const [positionFilter, setPositionFilter] = useState<string>("ALL");
+
+  const [selectedGw, setSelectedGw] = useState<number | "ALL">("ALL");
+
+  const availableGameweeks = useMemo(() => {
+    if (!projection) return [];
+    const set = new Set<number>();
+    projection.players.forEach((p) =>
+      p.gameweeks.forEach((g) => set.add(g.gameweek)),
+    );
+    return Array.from(set).sort((a, b) => a - b);
+  }, [projection]);
+
+  const validationIssues = useMemo(() => {
+    if (!projection) return [];
+    return validatePlannerState(projection, plannerState);
+  }, [projection, plannerState]);
 
   const loadPlanner = useCallback(
     async (
@@ -131,8 +149,8 @@ export function App() {
         transferDeltaXp: 0,
       };
     }
-    return computeEffectiveXp(projection, plannerState, "ALL");
-  }, [projection, plannerState]);
+    return computeEffectiveXp(projection, plannerState, selectedGw);
+  }, [projection, plannerState, selectedGw]);
 
   return (
     <main className="mx-auto min-h-screen max-w-6xl space-y-6 bg-neutral-950 px-6 py-8 text-neutral-100">
@@ -238,6 +256,29 @@ export function App() {
         <pre className="overflow-auto rounded-lg border border-red-800 bg-red-950/60 p-4 text-xs text-red-200">
           {error}
         </pre>
+      )}
+
+      {projection && (
+        <RulesBanner
+          issues={validationIssues}
+          gameweeks={availableGameweeks}
+          selectedGw={selectedGw}
+          onSelectGw={setSelectedGw}
+          onExportSummary={() =>
+            JSON.stringify(
+              {
+                managerId: projection.managerId,
+                horizon,
+                selectedGw,
+                plannerState,
+                metrics,
+                issues: validationIssues,
+              },
+              null,
+              2,
+            )
+          }
+        />
       )}
 
       <section className="space-y-4">
